@@ -458,3 +458,683 @@ SELECT COUNT(*) AS "Опытные тренеры"
 FROM (SELECT id_i FROM "Yoga_coach" WHERE experience_years > 5) AS Experienced;
 
 
+
+
+15
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//Созданы два виртуальных представления view_high_salary и view_dept_managers. При обращении к ним SELECT * FROM view_high_salary; будет выполняться соответствующий запрос к базовым таблицам.
+-- Представление 1: все сотрудники с зарплатой выше 50000
+CREATE VIEW view_high_salary AS
+SELECT employee_id, first_name, last_name, salary
+FROM employees
+WHERE salary > 50000;
+
+-- Представление 2: список отделов с их руководителями
+CREATE VIEW view_dept_managers AS
+SELECT d.department_name, e.first_name || ' ' || e.last_name AS manager_name
+FROM departments d
+JOIN employees e ON d.manager_id = e.employee_id;
+
+//Создано представление view_employees_bonus, в котором столбец bonus_amount не существует в таблице employees, а вычисляется на лету как 10% от зарплаты.
+CREATE VIEW view_employees_bonus AS
+SELECT
+    employee_id,
+    first_name,
+    last_name,
+    salary,
+    salary * 0.10 AS bonus_amount  -- вычисляемый столбец
+FROM employees;
+
+
+//Создано представление view_salary_stats_by_dept, которое при каждом обращении вычисляет количество сотрудников, среднюю и максимальную зарплату по каждому отделу.
+CREATE VIEW view_salary_stats_by_dept AS
+SELECT
+    department_id,
+    COUNT(*) AS employee_count,
+    AVG(salary) AS avg_salary,
+    MAX(salary) AS max_salary
+FROM employees
+GROUP BY department_id;
+
+
+//Представление view_high_salary пересоздано с добавленным столбцом hire_date. Все предыдущие столбцы сохранены в том же порядке.
+CREATE OR REPLACE VIEW view_high_salary AS
+SELECT
+    employee_id,
+    first_name,
+    last_name,
+    salary,
+    hire_date  -- новый атрибут добавлен в конец
+FROM employees
+WHERE salary > 50000;
+
+
+//Представление view_dept_managers полностью удалено из базы данных. Остальные представления остались нетронутыми.
+DROP VIEW view_dept_managers;
+
+
+//Создано материализованное представление mv_dept_salary_summary, которое хранит агрегированные данные по зарплатам отделов. Данные в нём «заморожены» на момент создания.
+CREATE MATERIALIZED VIEW mv_dept_salary_summary AS
+SELECT
+    department_id,
+    SUM(salary) AS total_salary,
+    COUNT(*) AS total_employees
+FROM employees
+GROUP BY department_id;
+
+
+//Запрос вернул перечень имён всех обычных (не материализованных) представлений, находящихся в схеме public. В результате вы увидите view_high_salary, view_employees_bonus, view_salary_stats_by_dept и другие созданные вами представления.
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = 'public'
+  AND table_type = 'VIEW';
+
+
+  //Запрос вывел описание столбцов для трёх указанных представлений: их имена, типы данных и порядковые номера. Это позволяет увидеть структуру каждого представления без выполнения самого запроса.
+  SELECT
+    table_name,
+    column_name,
+    data_type,
+    ordinal_position
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name IN ('view_high_salary', 'view_employees_bonus', 'view_salary_stats_by_dept')
+ORDER BY table_name, ordinal_position;
+
+
+
+16
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//Получены планы выполнения 5 запросов с фактическим временем. Запишите время выполнения каждого запроса — оно понадобится для сравнения в п.3.
+EXPLAIN ANALYZE SELECT * FROM employees WHERE salary > 50000;
+
+EXPLAIN ANALYZE SELECT e.first_name, e.last_name, d.department_name
+FROM employees e
+JOIN departments d ON e.department_id = d.department_id
+WHERE d.department_name = 'IT';
+
+EXPLAIN ANALYZE SELECT department_id, AVG(salary)
+FROM employees
+GROUP BY department_id;
+
+EXPLAIN ANALYZE SELECT * FROM employees
+WHERE hire_date BETWEEN '2020-01-01' AND '2023-12-31';
+
+EXPLAIN ANALYZE SELECT * FROM employees
+WHERE last_name LIKE 'S%';
+
+
+//Создано 5 индексов. PostgreSQL выведет сообщение CREATE INDEX для каждого.
+CREATE INDEX idx_employees_salary ON employees(salary);
+CREATE INDEX idx_departments_name ON departments(department_name);
+CREATE INDEX idx_employees_department_id ON employees(department_id);
+CREATE INDEX idx_employees_hire_date ON employees(hire_date);
+CREATE INDEX idx_employees_last_name ON employees(last_name);
+
+
+//Получены новые планы. Вывод для отчёта: сравните actual time в каждом плане. Если время снизилось и появился Index Scan — индексы эффективны. Если план остался Seq Scan — либо таблица мала, либо индекс не подходит для данного типа запроса.
+EXPLAIN ANALYZE SELECT * FROM employees WHERE salary > 50000;
+
+EXPLAIN ANALYZE SELECT e.first_name, e.last_name, d.department_name
+FROM employees e
+JOIN departments d ON e.department_id = d.department_id
+WHERE d.department_name = 'IT';
+
+EXPLAIN ANALYZE SELECT department_id, AVG(salary)
+FROM employees
+GROUP BY department_id;
+
+EXPLAIN ANALYZE SELECT * FROM employees
+WHERE hire_date BETWEEN '2020-01-01' AND '2023-12-31';
+
+EXPLAIN ANALYZE SELECT * FROM employees
+WHERE last_name LIKE 'S%';
+
+
+//Создан составной индекс по (department_id, salary). Он будет полезен для запросов вида WHERE department_id = X AND salary > Y или ORDER BY department_id, salary.
+CREATE INDEX idx_employees_dept_salary ON employees(department_id, salary);
+
+//Выведен список всех индексов таблицы employees с их полным определением.
+SELECT indexname, indexdef
+FROM pg_indexes
+WHERE tablename = 'employees';
+
+
+//Выведена статистика сканирований по всем пользовательским индексам. Индексы с scan_count = 0 не используются планировщиком.
+SELECT relname AS table_name,
+       indexrelname AS index_name,
+       idx_scan AS scan_count
+FROM pg_stat_user_indexes
+ORDER BY idx_scan;
+
+
+//Получен размер каждого индекса и общий размер всех индексов таблицы employees.
+-- Размер каждого индекса таблицы employees
+SELECT indexname,
+       pg_size_pretty(pg_relation_size(indexname::regclass)) AS index_size
+FROM pg_indexes
+WHERE tablename = 'employees';
+
+-- Суммарный размер всех индексов таблицы employees
+SELECT pg_size_pretty(pg_indexes_size('employees')) AS total_index_size;
+
+
+17
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//Создана функция get_avg_salary, принимающая ID отдела и возвращающая среднюю зарплату одним числом. При вызове вычисляется AVG(salary) и результат помещается в переменную avg_sal, которая возвращается через RETURN.
+CREATE OR REPLACE FUNCTION get_avg_salary(dept_id integer)
+RETURNS numeric AS $$
+DECLARE
+    avg_sal numeric;
+BEGIN
+    SELECT AVG(salary) INTO avg_sal
+    FROM employees
+    WHERE department_id = dept_id;
+    RETURN avg_sal;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Вызов
+SELECT get_avg_salary(1);
+
+
+//Создана функция get_employees_by_dept, возвращающая таблицу из трёх столбцов. Внутри RETURN QUERY выполняет SELECT и возвращает все найденные строки как результирующий набор. Вызывается как таблица через FROM.
+CREATE OR REPLACE FUNCTION get_employees_by_dept(dept_id integer)
+RETURNS TABLE(emp_id integer, full_name text, salary numeric) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT employee_id, first_name || ' ' || last_name, salary
+    FROM employees
+    WHERE department_id = dept_id;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Вызов
+SELECT * FROM get_employees_by_dept(1);
+
+
+//Функция определяет категорию зарплаты сотрудника по ID. Ветвление IF/ELSIF/ELSE выбирает одну из четырёх категорий. Блок EXCEPTION перехватывает любые ошибки (например, неверный тип ID) и возвращает текст ошибки через SQLERRM, не прерывая выполнение.
+CREATE OR REPLACE FUNCTION get_salary_category(emp_id integer)
+RETURNS text AS $$
+DECLARE
+    sal numeric;
+BEGIN
+    SELECT salary INTO sal FROM employees WHERE employee_id = emp_id;
+
+    IF sal IS NULL THEN
+        RETURN 'Сотрудник не найден';
+    ELSIF sal < 30000 THEN
+        RETURN 'Низкая';
+    ELSIF sal < 70000 THEN
+        RETURN 'Средняя';
+    ELSE
+        RETURN 'Высокая';
+    END IF;
+
+EXCEPTION
+    WHEN division_by_zero THEN
+        RETURN 'Ошибка: деление на ноль';
+    WHEN OTHERS THEN
+        RETURN 'Ошибка: ' || SQLERRM;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Вызов
+SELECT get_salary_category(1);
+
+
+//Функция вычисляет процент премии в зависимости от зарплаты через CASE. Блок EXCEPTION обрабатывает no_data_found (нет сотрудника) и любые другие ошибки, возвращая отрицательный код или сообщение через RAISE NOTICE.
+CREATE OR REPLACE FUNCTION calc_bonus_percent(emp_id integer)
+RETURNS numeric AS $$
+DECLARE
+    sal numeric;
+    bonus numeric;
+BEGIN
+    SELECT salary INTO sal FROM employees WHERE employee_id = emp_id;
+
+    bonus := CASE
+        WHEN sal >= 100000 THEN 20
+        WHEN sal >= 70000  THEN 15
+        WHEN sal >= 50000  THEN 10
+        WHEN sal >= 30000  THEN 5
+        ELSE 0
+    END;
+
+    RETURN bonus;
+
+EXCEPTION
+    WHEN no_data_found THEN
+        RETURN -1;   -- сотрудник не найден
+    WHEN OTHERS THEN
+        RAISE NOTICE 'Ошибка: %', SQLERRM;
+        RETURN -2;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Вызов
+SELECT calc_bonus_percent(1);
+
+
+
+//Создана функция с двумя параметрами по умолчанию. При вызове без аргументов min_salary = 0, dept_id = NULL (фильтр по отделу отключён благодаря dept_id IS NULL OR ...). Параметры можно передавать по позиции или по имени (get_employees(dept_id => 2)).
+CREATE OR REPLACE FUNCTION get_employees(
+    min_salary numeric DEFAULT 0,
+    dept_id   integer DEFAULT NULL
+)
+RETURNS TABLE(emp_id integer, full_name text, salary numeric) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT employee_id, first_name || ' ' || last_name, salary
+    FROM employees
+    WHERE salary >= min_salary
+      AND (dept_id IS NULL OR department_id = dept_id);
+END;
+$$ LANGUAGE plpgsql;
+
+-- Вызовы:
+SELECT * FROM get_employees();              -- все сотрудники (min_salary=0, dept=NULL)
+SELECT * FROM get_employees(50000);         -- зарплата >= 50000
+SELECT * FROM get_employees(30000, 2);      -- зарплата >= 30000 и отдел 2
+
+
+
+//Созданы две функции с одинаковым именем find_employee, но с разными сигнатурами (integer и text). Это и есть перегрузка. При вызове find_employee(5) планировщик выбирает первую версию, при find_employee('Иванов') — вторую. Такой подход удобен, когда одна и та же логика поиска применяется к разным типам ключей.
+-- Вариант 1: по ID сотрудника (integer)
+CREATE OR REPLACE FUNCTION find_employee(p_id integer)
+RETURNS TABLE(emp_id integer, full_name text) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT employee_id, first_name || ' ' || last_name
+    FROM employees
+    WHERE employee_id = p_id;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Вариант 2: по фамилии (text) — та же функция, другой тип параметра
+CREATE OR REPLACE FUNCTION find_employee(p_last_name text)
+RETURNS TABLE(emp_id integer, full_name text) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT employee_id, first_name || ' ' || last_name
+    FROM employees
+    WHERE last_name = p_last_name;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Вызовы — PostgreSQL выберет нужную версию по типу аргумента
+SELECT * FROM find_employee(5);           -- вызовется версия с integer
+SELECT * FROM find_employee('Иванов');    -- вызовется версия с text
+
+
+18
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+//Установлено соединение с базой через psql.
+psql -U postgres -d имя_вашей_бд
+
+
+//В БД установлено расширение pg_cron (если ещё не было). Появится сообщение CREATE EXTENSION или NOTICE: extension "pg_cron" already exists.
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+
+
+//Перезапущен PostgreSQL, чтобы планировщик pg_cron запустил фоновый процесс. Перед этим нужно выйти из psql (\q).
+sudo systemctl restart postgresql-16
+
+
+//Снова подключились к базе для продолжения работы.
+psql -U postgres -d имя_вашей_бд
+
+
+//Выведены все параметры pg_cron (например, cron.database_name, cron.timezone, cron.use_background_workers).
+SELECT * FROM pg_settings WHERE name LIKE 'cron.%';
+
+
+//В postgresql.auto.conf прописан часовой пояс планировщика — задания будут выполняться по московскому времени.
+ALTER SYSTEM SET cron.timezone = 'Europe/Moscow';
+
+
+//Включено использование фоновых процессов для параллельного выполнения заданий cron (повышает производительность).
+ALTER SYSTEM SET cron.use_background_workers = on;
+
+
+//PostgreSQL перечитал конфигурационные файлы без перезапуска. Изменения из п.6–7 вступили в силу.
+SELECT pg_reload_conf();
+
+
+//Создано задание log_time, выполняющееся каждую минуту. cron.schedule регистрирует его в таблице cron.job. Второй запрос выводит список всех заданий.
+SELECT cron.schedule(
+    'log_time',
+    '* * * * *',
+    'SELECT NOW() AS current_time'
+);
+
+SELECT * FROM cron.job;
+
+
+//Повторный вызов cron.schedule с тем же именем перезаписывает расписание. cron.unschedule удаляет задание по имени.
+-- Изменить расписание на "15-я минута каждого часа"
+SELECT cron.schedule(
+    'log_time',
+    '15 * * * *',
+    'SELECT NOW() AS current_time'
+);
+
+-- Удалить задание
+SELECT cron.unschedule('log_time');
+
+
+//Созданы три задания с разными расписаниями: ежедневно в 3:00, по пятницам в 18:30, 1-е число каждого месяца в 00:00. Запрос выводит их список.
+
+Формат cron: мин час день месяц день_недели
+
+    0 3 * * * — 03:00 ежедневно
+
+    30 18 * * 5 — 18:30 по пятницам (5 = пятница)
+
+    0 0 1 * * — 00:00 1-го числа
+SELECT cron.schedule('daily_backup',   '0 3 * * *',   'SELECT 1');
+SELECT cron.schedule('friday_report',  '30 18 * * 5', 'SELECT 1');
+SELECT cron.schedule('monthly_stats',  '0 0 1 * *',   'SELECT 1');
+
+SELECT jobid, jobname, schedule FROM cron.job;
+
+
+//Выведена история запусков заданий. Поле status показывает success/failed; при ошибке текст — в return_message.
+-- Последние 5 запусков
+SELECT * FROM cron.job_run_details
+ORDER BY start_time DESC LIMIT 5;
+
+-- По конкретному заданию
+SELECT * FROM cron.job_run_details
+WHERE command LIKE '%daily_backup%'
+ORDER BY start_time DESC;
+
+
+//Создано задание, ежедневно в 02:00 выгружающее таблицу users в CSV-файл с датой в имени. Убедитесь, что у пользователя postgres есть права на каталог /var/lib/postgresql/backups/.
+SELECT cron.schedule(
+    'backup_users',
+    '0 2 * * *',
+    $$COPY users TO '/var/lib/postgresql/backups/users_$(date +\%Y\%m\%d).csv' WITH CSV$$
+);
+
+
+//Создано задание, каждое воскресенье в 00:00 удаляющее из таблицы logs записи старше 30 дней.
+SELECT cron.schedule(
+    'cleanup_logs',
+    '0 0 * * 0',
+    'DELETE FROM logs WHERE created_at < NOW() - INTERVAL ''30 days'''
+);
+
+
+//Каждый час (в 0-ю минуту) выполняется REFRESH MATERIALIZED VIEW для sales_summary — данные в MV актуализируются автоматически.
+SELECT cron.schedule(
+    'refresh_mv',
+    '0 * * * *',
+    'REFRESH MATERIALIZED VIEW sales_summary'
+);
+
+
+//Создана роль app_user, ей дан доступ к схеме cron и право вызывать cron.schedule. Последний запрос вернёт t (true), подтверждая наличие привилегии.
+CREATE ROLE app_user LOGIN PASSWORD 'secure_password';
+GRANT USAGE ON SCHEMA cron TO app_user;
+GRANT EXECUTE ON FUNCTION cron.schedule(text, text, text) TO app_user;
+
+SELECT has_function_privilege('app_user', 'cron.schedule(text, text, text)', 'EXECUTE');
+
+
+//cron.unschedule удаляет конкретное задание; DELETE FROM cron.job массово удаляет задания по шаблону имени. Последний запрос возвращает количество оставшихся заданий.
+-- Отключить (удалить) задание по имени
+SELECT cron.unschedule('cleanup_logs');
+
+-- Удалить все задания, начинающиеся с user_
+DELETE FROM cron.job WHERE jobname LIKE 'user_%';
+
+-- Проверка
+SELECT COUNT(*) FROM cron.job;
+
+
+
+19
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+//Проверка текущего подключения к БД
+\conninfo
+или SELECT current_database(), current_user, inet_server_addr(), inet_server_port();
+
+
+//Вывод списка всех БД на сервере
+\l
+или SELECT datname FROM pg_database;
+
+
+//Вывод списка схем в текущей БД
+\dn
+или SELECT schema_name FROM information_schema.schemata;
+
+
+//Вывод списка таблиц в схеме public
+\dt public.*
+или SELECT table_name FROM information_schema.tables WHERE table_schema='public';
+
+
+//Просмотр деталей конкретной таблицы
+\d имя_таблицы
+или \d+ имя_таблицы (расширенно)
+
+
+//Вывод привилегий в БД
+\dp (привилегии на таблицы/представления)
+или SELECT grantee, table_schema, table_name, privilege_type FROM information_schema.role_table_grants;
+
+
+//Вывод функций в БД
+\df
+или SELECT routine_name, routine_type FROM information_schema.routines WHERE routine_schema='public';
+
+
+//Вывод представлений в БД
+\dv
+или SELECT table_name FROM information_schema.views WHERE table_schema='public';
+
+
+//Вывод всех ролей/пользователей в БД
+\du
+или SELECT rolname, rolsuper, rolcanlogin FROM pg_roles;
+
+
+//Команда изменения приглашения (имя БД и пользователь)
+\set PROMPT1 '%n@%/%R%# '
+(отображает пользователь@база=#)
+
+
+//Команда включения отображения времени выполнения запросов
+\timing on
+(повторный \timing — выключить)
+
+
+//Команда перезагрузки настроек
+SELECT pg_reload_conf();
+
+
+//Вывод активных сеансов
+SELECT pid, usename, datname, state, query FROM pg_stat_activity;
+
+
+//Просмотр статистики по таблице
+SELECT * FROM pg_stat_user_tables WHERE relname='имя_таблицы';
+
+
+//Проверка использования дискового пространства
+\l+ (размеры БД)
+или SELECT pg_size_pretty(pg_database_size(current_database()));
+для таблиц: SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) FROM pg_catalog.pg_statio_user_tables ORDER BY pg_total_relation_size(relid) DESC;
+
+
+//Команда получения справки по конкретной команде
+\h ИМЯ_КОМАНДЫ (например, \h CREATE TABLE)
+\? — справка по всем мета-командам psql
+
+
+//Проверка незавершённых транзакций
+SELECT pid, usename, state, query, xact_start FROM pg_stat_activity WHERE state LIKE 'idle in transaction%';
+или SELECT * FROM pg_stat_activity WHERE state = 'idle in transaction';
+
+
+20
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+//Подключились к серверу PostgreSQL под указанным пользователем (по умолчанию БД postgres).
+psql -U ваш_пользователь -h localhost -p 5432
+
+
+//Создана новая БД sales_dw (хранилище данных, схема «звезда»). Командой \c переключились на неё.
+
+Схема «звезда»: в центре fact_sales (факты — продажи), вокруг — измерения dim_product, dim_date, dim_store.
+CREATE DATABASE sales_dw;
+\c sales_dw
+
+
+//Создана таблица товаров. product_key — автоинкрементный суррогатный ключ (используется в фактах), product_id — исходный бизнес-ключ с ограничением UNIQUE.
+CREATE TABLE dim_product (
+    product_key SERIAL PRIMARY KEY,        -- суррогатный ключ
+    product_id INT NOT NULL UNIQUE,        -- бизнес-ключ
+    product_name VARCHAR(100) NOT NULL,
+    category VARCHAR(50) NOT NULL,
+    brand VARCHAR(50),
+    unit_price NUMERIC(10, 2) NOT NULL,
+    is_active BOOLEAN DEFAULT TRUE
+);
+
+
+//Создан календарь. date_key — целочисленный ключ вида YYYYMMDD (удобен для фактов). Ограничения CHECK гарантируют корректность значений.
+CREATE TABLE dim_date (
+    date_key INT PRIMARY KEY,              -- YYYYMMDD
+    full_date DATE NOT NULL UNIQUE,
+    year INT NOT NULL,
+    quarter INT NOT NULL CHECK (quarter BETWEEN 1 AND 4),
+    month INT NOT NULL CHECK (month BETWEEN 1 AND 12),
+    day INT NOT NULL CHECK (day BETWEEN 1 AND 31),
+    day_of_week INT NOT NULL CHECK (day_of_week BETWEEN 1 AND 7),
+    day_name VARCHAR(10) NOT NULL,
+    month_name VARCHAR(10) NOT NULL
+);
+
+
+//Создана таблица магазинов с суррогатным ключом store_key и бизнес-ключом store_id.
+CREATE TABLE dim_store (
+    store_key SERIAL PRIMARY KEY,
+    store_id INT NOT NULL UNIQUE,
+    store_name VARCHAR(100) NOT NULL,
+    city VARCHAR(50) NOT NULL,
+    region VARCHAR(50),
+    opening_date DATE
+);
+
+
+//Добавлены 3 товара. product_key заполняется автоматически через SERIAL.
+INSERT INTO dim_product (product_id, product_name, category, brand, unit_price)
+VALUES
+(101, 'Ноутбук X1', 'Ноутбуки', 'TechBrand', 79990.00),
+(102, 'Смартфон Y2', 'Смартфоны', 'MobileInc', 49990.00),
+(103, 'Планшет Z3', 'Планшеты', 'TabCo', 29990.00);
+
+
+//GENERATE_SERIES генерирует все даты 2025 года (365 строк). Для каждой вычисляются атрибуты календаря и вставляются в dim_date. ISODOW — день недели 1–7 (пн=1).
+INSERT INTO dim_date (date_key, full_date, year, quarter, month, day, day_of_week, day_name, month_name)
+SELECT
+    TO_CHAR(d, 'YYYYMMDD')::INT,
+    d,
+    EXTRACT(YEAR FROM d),
+    EXTRACT(QUARTER FROM d),
+    EXTRACT(MONTH FROM d),
+    EXTRACT(DAY FROM d),
+    EXTRACT(ISODOW FROM d),
+    TO_CHAR(d, 'Day'),
+    TO_CHAR(d, 'Month')
+FROM GENERATE_SERIES('2025-01-01', '2025-12-31', '1 day') AS d;
+
+
+//Добавлены 2 магазина.
+INSERT INTO dim_store (store_id, store_name, city, region)
+VALUES
+(201, 'Центральный магазин', 'Москва', 'Центральный'),
+(202, 'Северный филиал', 'Санкт-Петербург', 'Северо-Западный');
+
+
+//Создана таблица фактов. Три FOREIGN KEY ссылаются на суррогатные ключи измерений — классическая схема «звезда». CHECK гарантирует положительное количество и неотрицательную сумму.
+CREATE TABLE fact_sales (
+    sale_id SERIAL PRIMARY KEY,
+    product_key INT NOT NULL REFERENCES dim_product(product_key),
+    date_key INT NOT NULL REFERENCES dim_date(date_key),
+    store_key INT NOT NULL REFERENCES dim_store(store_key),
+    quantity INT NOT NULL CHECK (quantity > 0),
+    unit_price NUMERIC(10, 2) NOT NULL,
+    total_amount NUMERIC(12, 2) NOT NULL,
+    discount NUMERIC(4, 2) DEFAULT 0.00,
+    CONSTRAINT chk_positive_amount CHECK (total_amount >= 0)
+);
+
+
+//CROSS JOIN даёт декартово произведение (товары × дни 1–10 января × магазины). Для каждой комбинации случайно генерируются количество и сумма. LIMIT 200 ограничивает объём.
+INSERT INTO fact_sales (product_key, date_key, store_key, quantity, unit_price, total_amount)
+SELECT
+    p.product_key,
+    d.date_key,
+    s.store_key,
+    (random() * 5 + 1)::INT,
+    p.unit_price,
+    p.unit_price * (random() * 5 + 1)
+FROM dim_product p
+CROSS JOIN (
+    SELECT date_key
+    FROM dim_date
+    WHERE full_date BETWEEN '2025-01-01' AND '2025-01-10'
+) d
+CROSS JOIN dim_store s
+LIMIT 200;
+
+
+//Факты соединяются с измерениями, фильтр по январю 2025, группировка по категории. Выводятся: суммарные единицы, выручка и число транзакций по каждой категории, сортировка по выручке убыванию.
+SELECT
+    p.category,
+    SUM(fs.quantity) AS total_units,
+    ROUND(SUM(fs.total_amount), 2) AS total_revenue,
+    COUNT(fs.sale_id) AS transaction_count
+FROM fact_sales fs
+JOIN dim_product p ON fs.product_key = p.product_key
+JOIN dim_date d ON fs.date_key = d.date_key
+WHERE d.full_date BETWEEN '2025-01-01' AND '2025-01-31'
+GROUP BY p.category
+ORDER BY total_revenue DESC;
+
+
+//Аналогично предыдущему запросу, но группировка по магазинам. Фильтр по году/месяцу через атрибуты dim_date. LIMIT 3 оставляет три магазина с наибольшей выручкой.
+SELECT
+    s.store_name,
+    s.city,
+    SUM(fs.quantity) AS units_sold,
+    ROUND(SUM(fs.total_amount), 2) AS revenue
+FROM fact_sales fs
+JOIN dim_store s ON fs.store_key = s.store_key
+JOIN dim_date d ON fs.date_key = d.date_key
+WHERE d.year = 2025 AND d.month = 1
+GROUP BY s.store_key, s.store_name, s.city
+ORDER BY revenue DESC
+LIMIT 3;
+
+
+21
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+
+
+
+
+
+
+
+
+
+
+
